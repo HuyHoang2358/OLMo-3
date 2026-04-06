@@ -108,7 +108,7 @@ flowchart LR
 **Mục tiêu:** Hiểu SFT, RLHF, DPO, RLVR, Alignment
 
 ```mermaid
-flowchart TB
+flowchart LR
     A["Pretraining"] --> B["SFT<br>(Supervised Finetuning)"]
     B --> C["Preference Optimization<br>(DPO / RLHF)"]
     C --> D["Reasoning /<br>Specialized Models"]
@@ -134,7 +134,7 @@ flowchart TB
 **Mục tiêu:** Hiểu flow từ Base model đến Thinking model
 
 ```mermaid
-flowchart TB
+flowchart LR
     A["Base Model"] --> B["Reasoning SFT"]
     B --> C["Reasoning DPO"]
     C --> D["RL Reasoning"]
@@ -250,7 +250,7 @@ gantt
     title Lộ trình học 30 ngày
     dateFormat  YYYY-MM-DD
     section Tuần 1
-    Transformer & Pretraining    :a1, 2026-03-14, 7d
+    Transformer & Pretraining    :a1, 2026-04-06, 7d
     section Tuần 2
     SFT, RLHF, DPO              :a2, after a1, 7d
     section Tuần 3
