@@ -6,7 +6,11 @@
 
 ## M01. Định dạng & Mã hóa
 
-**Bản chất:** Tokenizer của LLM kỳ vọng input là UTF-8 chuẩn hóa NFC (Canonical Decomposition followed by Canonical Composition). Nếu cùng ký tự "é" được encode 2 cách khác nhau (precomposed vs decomposed), tokenizer tạo ra token khác nhau cho cùng 1 từ → model học 2 representation cho 1 khái niệm → lãng phí capacity. JSONL đảm bảo mỗi dòng = 1 document, dễ stream và shuffle.
+**Bản chất:** Tokenizer của LLM kỳ vọng input là UTF-8 chuẩn hóa NFC (Canonical Decomposition followed by Canonical Composition). 
+
+Ví dụ": Nếu cùng ký tự **"é"** được encode 2 cách khác nhau (precomposed vs decomposed), tokenizer tạo ra token khác nhau cho cùng 1 từ → model học 2 representation cho 1 khái niệm → lãng phí capacity. 
+
+- **JSONL** đảm bảo mỗi dòng = 1 document, dễ stream và shuffle.
 
 **Công thức:**
 ```
@@ -24,29 +28,47 @@ def check(line: str) -> bool:
 ```
 
 **Pipeline:**
-```
-Raw JSONL → Parse JSON → Check UTF-8 → Normalize NFC → Validate LaTeX/Markdown → Output
+```mermaid
+flowchart LR
+    A["Raw JSONL"] --> B["Parse JSON"]
+    B --> C["Check UTF-8"]
+    C --> D["Normalize NFC"]
+    D --> E["Validate LaTeX/Markdown"]
+    E --> F["Output"]
+
+    %% Color styling
+    classDef input fill:#E3F2FD,stroke:#1E88E5,color:#0D47A1
+    classDef process fill:#E8F5E9,stroke:#43A047,color:#1B5E20
+    classDef validate fill:#FFF3E0,stroke:#FB8C00,color:#E65100
+    classDef output fill:#F3E5F5,stroke:#8E24AA,color:#4A148C
+
+    class A input
+    class B,D process
+    class C,E validate
+    class F output
 ```
 
-**KPI:** 100% pass. Đây là hard gate — bất kỳ doc nào fail đều bị loại hoặc fix tự động.
+**KPI:** 🚨100% pass. Đây là hard gate — bất kỳ doc nào fail đều bị loại hoặc fix tự động.
 
 **Edge cases:**
 - CJK characters: một số ký tự Trung/Nhật có multiple Unicode representations → NFC normalize giải quyết
 - LaTeX: `\frac{1}{2}` phải giữ nguyên, không bị escape thành HTML entities
 - Code: tab vs spaces, line endings (CRLF vs LF) — nên chuẩn hóa về LF
 
-**Insight thực chiến:** Đây là chỉ tiêu "boring but critical". Lỗi encoding thường chỉ phát hiện khi model generate ký tự lạ. Chạy 1 lần normalize NFC trên toàn bộ dataset trước khi làm bất kỳ bước nào khác. Chi phí gần zero nhưng tránh được headache sau này.
+**Insight:** Đây là chỉ tiêu "boring but critical". Lỗi encoding thường chỉ phát hiện khi model generate ký tự lạ. Chạy 1 lần normalize NFC trên toàn bộ dataset trước khi làm bất kỳ bước nào khác. Chi phí gần zero nhưng tránh được headache sau này.
 
 ---
 
 ## M02. Ngôn ngữ (LangID)
 
-**Bản chất:** Mid-training data cần đúng ngôn ngữ mục tiêu. Document bị pha ngôn ngữ rác (ví dụ: bài tiếng Anh xen lẫn đoạn tiếng Indonesia do crawl lỗi) tạo noise cho model. Tuy nhiên, code và math tự nhiên chứa mixed-language (comments tiếng Anh trong code Python, LaTeX notation) nên cần bypass.
+**Bản chất:** Mid-training data cần đúng ngôn ngữ mục tiêu. 
+- Document bị pha ngôn ngữ rác (ví dụ: bài tiếng Việt xen lẫn đoạn tiếng Indonesia do crawl lỗi) sẽ tạo noise cho model. 
+- Tuy nhiên, `code` và `math` chứa **mixed-language** (comments tiếng Anh trong code Python, LaTeX notation) nên cần *bypass*.
 
 **Công thức:**
 ```
 LangScore(doc) = fastText_lid(doc.text) → (language, confidence)
-Pass = (confidence ≥ 0.65 AND language == target) OR domain ∈ {code, math}
+Pass = (confidence ≥ 0.8 AND language == target) OR domain ∈ {code, math}
 ```
 
 **Cách đo:**
@@ -54,16 +76,65 @@ Pass = (confidence ≥ 0.65 AND language == target) OR domain ∈ {code, math}
 import fasttext
 model = fasttext.load_model("lid.176.bin")
 def lang_check(text: str, target="en") -> tuple:
-    pred = model.predict(text, k=1)
-    lang = pred[0][0].replace("__label__", "")
-    conf = pred[1][0]
+    pred = model.predict(text, k=1) # lấy duy nhất 1 ngôn ngữ cho đoạn text
+    lang = pred[0][0].replace("__label__", "") # Mã ngôn ngữ IOS: en, vi, fr, ...
+    conf = pred[1][0] # confidence score [0,1]
     return lang == target, conf
 ```
-
+fasttext(facebook) - Language Identification
 **Pipeline:**
+```mermaid
+flowchart LR
+    A["Document"] --> B["Detect domain (code/math/text)"]
+
+    B -->|"code/math"| C["Bypass processing"]
+    B -->|"text"| D["fastText LID"]
+
+    D --> E{"Confidence >= 0.8?"}
+
+    E -->|"No"| F["Filter out"]
+    E -->|"Yes"| G["Output"]
+
+    C --> G
+
+    %% Color styling
+    classDef input fill:#E3F2FD,stroke:#1E88E5,color:#0D47A1
+    classDef process fill:#E8F5E9,stroke:#43A047,color:#1B5E20
+    classDef decision fill:#FFF3E0,stroke:#FB8C00,color:#E65100
+    classDef output fill:#F3E5F5,stroke:#8E24AA,color:#4A148C
+    classDef bypass fill:#ECEFF1,stroke:#607D8B,color:#263238
+
+    class A input
+    class B,D process
+    class E decision
+    class F,G output
+    class C bypass
 ```
-Document → Detect domain (code/math/text) → If code/math: bypass → If text: fastText LID → Filter confidence < 0.65 → Output
-```
+## Detect Domain 
+Dùng heuristic kết hợp regex:
+- Dựa vào mật độ các ký tự đặc biệt như: `{ } [ ] ; ( )`
+- Kiểm tra các từ khóa đặc trưng của ngôn ngữ lập trình:
+  - `public static`
+  - `import`
+  - `def`
+  - `const`
+Nhận diện các biểu thức toán học:
+- LaTeX inline: `$ ... $`
+- LaTeX block: `$$ ... $$`
+- Các ký hiệu phổ biến:
+  - `\sum`
+  - `\int`
+  - `\neq`
+  - `\approx`
+- Phần còn lại sau khi đã loại trừ **Code** và **Math**
+## Comparison
+
+| Tiêu chí       | FastText              | Langdetect (Python) | Google Cloud Translate API |
+|----------------|----------------------|----------------------|-----------------------------|
+| Tốc độ         | Rất nhanh (C++)      | Trung bình           | Chậm (độ trễ mạng)         |
+| Chi phí        | Miễn phí (Self-hosted) | Miễn phí           | Trả phí theo ký tự         |
+| Độ chính xác   | Rất cao với văn bản ngắn | Khá              | Tuyệt đối                  |
+| Triển khai     | Cần tệp `.bin` đi kèm | Cài thư viện là xong | Cần API Key                |
 
 **KPI:** Text tự nhiên: confidence ≥ 0.65. Code/Math: bypass (chỉ check nếu có prose section > 200 chars).
 
@@ -72,7 +143,7 @@ Document → Detect domain (code/math/text) → If code/math: bypass → If text
 - Multilingual STEM: paper có abstract tiếng Anh + body tiếng khác → split và check từng section
 - Short documents (< 50 chars): fastText unreliable → bypass hoặc dùng context
 
-**Insight thực chiến:** Nhóm gốc đặt 0.85 — quá cao. Thực tế FineWeb dùng 0.65 vì web data thường có navigation elements, URLs, brand names bằng tiếng Anh xen lẫn → kéo confidence xuống. Ở 0.85 bạn sẽ loại mất ~30% STEM content hợp lệ. Test trên 1000 docs: đếm false positive (doc đúng ngôn ngữ bị loại) ở các threshold 0.65/0.75/0.85 rồi chọn.
+**Insight:** Nhóm gốc đặt 0.85 — quá cao. Thực tế FineWeb dùng 0.65 vì web data thường có navigation elements, URLs, brand names bằng tiếng Anh xen lẫn → kéo confidence xuống. Ở 0.85 bạn sẽ loại mất ~30% STEM content hợp lệ. Test trên 1000 docs: đếm false positive (doc đúng ngôn ngữ bị loại) ở các threshold 0.65/0.75/0.85 rồi chọn.
 
 **Sở cứ:** FineWeb [Penedo et al., 2024, arXiv:2406.17557]. Dolma [Soldaini et al., 2024, arXiv:2402.00159].
 
@@ -111,8 +182,35 @@ def noise_ratio(text: str) -> float:
 ```
 
 **Pipeline:**
-```
-Document → Detect domain → If already extracted text: regex noise check → If raw HTML: trafilatura extract → Compute CleanRatio → Filter → Output
+``` mermaid
+flowchart LR
+    A["Document"] --> B["Detect domain<br> Text tự nhiên, code, math/LaText"]
+
+    B -->|"already extracted text" | C["Regex noise check"]
+    B -->|"raw HTML" | D["trafilatura extract"]
+
+    C --> E["Compute CleanRatio"]
+    D --> E
+
+    E --> F{"Pass threshold?"}
+
+    F -->|"No" | G["Filter out"]
+    F -->|"Yes" | H["Output"]
+
+    %% Color styling
+    classDef input fill:#E3F2FD,stroke:#1E88E5,color:#0D47A1
+    classDef process fill:#E8F5E9,stroke:#43A047,color:#1B5E20
+    classDef extract fill:#E0F7FA,stroke:#00ACC1,color:#006064
+    classDef decision fill:#FFF3E0,stroke:#FB8C00,color:#E65100
+    classDef output fill:#F3E5F5,stroke:#8E24AA,color:#4A148C
+    classDef reject fill:#FFEBEE,stroke:#E53935,color:#B71C1C
+
+    class A input
+    class B,C,E process
+    class D extract
+    class F decision
+    class H output
+    class G reject
 ```
 
 **KPI:** Text tự nhiên: CleanRatio ≥ 95% (noise < 5%). Code: ≥ 90%. Math/LaTeX: ≥ 90%.
@@ -123,7 +221,7 @@ Document → Detect domain → If already extracted text: regex noise check → 
 - Code blocks trong reasoning traces: ` ```python ... ``` ` là content
 - URLs trong citation/reference: có thể giữ hoặc loại tuỳ policy
 
-**Insight thực chiến:** Nhóm gốc đặt 99% — quá strict cho mid-training. Ở 99%, một document có 1 URL trong 100 chars text đã fail. Mid-training data (đặc biệt reasoning traces, instruction data) tự nhiên có formatting markers. 95% là sweet spot: loại được HTML rác nhưng giữ được structure.
+**Insight:** 95%: loại được HTML rác nhưng giữ được structure.
 
 **Sở cứ:** RefinedWeb [Penedo et al., 2023, arXiv:2306.01116]. Trafilatura extraction tool.
 
@@ -172,6 +270,106 @@ Document → Detect domain → If code/math: bypass, tag "no_ppl" → If text: c
 
 **Sở cứ:** CCNet [Wenzek et al., 2019, arXiv:1911.00359]: dùng PPL bucket head/middle/tail. FineWeb [Penedo et al., 2024, arXiv:2406.17557]: PPL kết hợp classifier. Dolma 3 [Team OLMo, 2025, arXiv:2512.13961]: bucket head/middle/tail theo PPL.
 
+**Phương pháp đo PPL: KenLM vs Neural LLM (PhoBERT, Qwen)**
+Đây là hai paradigm hoàn toàn khác nhau. Giá trị PPL **không thể so sánh trực tiếp** giữa các model vì chúng đo trên không gian xác suất khác nhau.
+
+#### So sánh 3 phương pháp
+
+| Tiêu chí | KenLM (n-gram) | PhoBERT (MLM) | Qwen >5B (Autoregressive LLM) |
+|----------|---------------|---------------|-------------------------------|
+| **Loại model** | N-gram thống kê (5-gram) | Masked Language Model (BERT-based, 135M params) | Autoregressive Transformer (5-72B params) |
+| **Cách tính PPL** | P(word\|4 từ trước) — chỉ nhìn cửa sổ 5 từ | Pseudo-PPL: mask từng token, tính P(token\|context hai chiều) | P(token\|tất cả tokens trước) — nhìn toàn bộ context trước đó |
+| **Thang PPL điển hình** | 30 – 1000+ | 1 – 50 (pseudo-PPL, thang nhỏ hơn nhiều) | 2 – 100 (thang nhỏ hơn KenLM rất nhiều) |
+| **Tại sao thang khác nhau** | Vocabulary nhỏ (word-level), context ngắn → uncertainty cao → PPL cao | Bidirectional context → dự đoán chính xác hơn → PPL thấp | Context dài + model mạnh → dự đoán rất tốt → PPL thấp |
+| **Tốc độ** | ~100K docs/s trên CPU | ~500-2K docs/s trên 1 GPU | ~50-200 docs/s trên 1 GPU (tùy model size) |
+| **Chi phí xử lý 1B docs** | ~3 giờ, CPU only, ~$5 | ~6-24 ngày, 1 GPU, ~$500-2000 | ~60-230 ngày, 1 GPU, ~$5000-20000 |
+| **Hỗ trợ tiếng Việt** | Cần train KenLM riêng trên corpus tiếng Việt (Wikipedia VI) | ✅ Native (PhoBERT trained on 20GB Vietnamese text) | ✅ Multilingual (Qwen trained on đa ngôn ngữ bao gồm Vietnamese) |
+| **Bắt được gì tốt** | Loại noise rõ ràng (gibberish, OCR errors, boilerplate) | Đánh giá fluency tiếng Việt chính xác hơn | Đánh giá cả fluency + coherence + factuality |
+| **Bỏ sót gì** | Spam viết "đẹp" (quảng cáo lịch sự), text ngắn | Không bắt được incoherence dài (chỉ nhìn local context) | Chậm, đắt, overkill cho pre-filter |
+
+#### Tại sao PPL từ neural model thấp hơn KenLM rất nhiều?
+
+```
+Ví dụ câu: "Hôm nay trời đẹp quá, mình đi dạo công viên."
+
+KenLM (5-gram Vietnamese Wikipedia):
+  - Chỉ nhìn 4 từ trước để đoán từ tiếp theo
+  - Vocabulary word-level, nhiều từ OOV (out-of-vocabulary)
+  - P("công viên" | "đi", "dạo") có thể thấp vì n-gram này hiếm trong Wikipedia
+  → PPL ≈ 150-300
+
+PhoBERT (pseudo-PPL):
+  - Mask "công viên", nhìn CẢ HAI CHIỀU: "đi dạo ___ ."
+  - Subword tokenization → ít OOV
+  - Bidirectional context giúp dự đoán rất chính xác
+  → PPL ≈ 5-15
+
+Qwen 7B:
+  - Nhìn toàn bộ context trước: "Hôm nay trời đẹp quá, mình đi dạo"
+  - Model 7B params, rất mạnh, subword tokenization
+  - Dự đoán "công viên" với confidence cao
+  → PPL ≈ 3-10
+```
+
+→ Cùng một câu, 3 model cho PPL khác nhau **hàng chục lần**. Đây không phải lỗi — đây là bản chất khác nhau của từng loại model.
+
+#### Threshold đề xuất cho tiếng Việt
+
+| Phương pháp | Loại (quá thấp) | Sweet spot | Loại (quá cao) | Phù hợp cho |
+|-------------|-----------------|------------|----------------|-------------|
+| **KenLM Vietnamese** | < 30 | 50-400 | > 600 | Pre-filter nhanh, loại noise rõ |
+| **PhoBERT pseudo-PPL** | < 2 | 5-25 | > 50 | Đánh giá fluency tiếng Việt |
+| **Qwen ≥5B PPL** | < 1.5 | 3-20 | > 40 | Đánh giá quality tổng thể |
+
+
+#### Pipeline
+
+Không nên chọn một, nên dùng **cascade** (lọc nhiều tầng):
+
+```mermaid
+flowchart TB
+    A["Raw Vietnamese Data"] --> B["[Tầng 1] KenLM Vietnamese (CPU, nhanh, rẻ)"]
+
+    B -->|"Loại: PPL<30 (boilerplate) và PPL>600 (gibberish)"| C["Loại ~30-40% data rác rõ ràng"]
+    C --> D["[Tầng 2] PhoBERT/Qwen PPL (GPU, chậm hơn, chính xác hơn)"]
+
+    D -->|"Chỉ chạy trên data đã qua tầng 1 (~60-70% còn lại)"| E["Filter PPL"]
+    E -->|"PPL>25 (PhoBERT) hoặc PPL>20 (Qwen)"| F["Loại thêm ~10-20% data chất lượng kém"]
+
+    F --> G["[Tầng 3] Quality Classifier (M09) hoặc LLM Judge"]
+    G -->|"Chỉ chạy trên data đã qua tầng 2"| H["Chọn top quality"]
+
+    H --> I["Clean Vietnamese Data"]
+
+    %% Color styling
+    classDef input fill:#E3F2FD,stroke:#1E88E5,color:#0D47A1
+    classDef stage fill:#E8F5E9,stroke:#43A047,color:#1B5E20
+    classDef filter fill:#FFF3E0,stroke:#FB8C00,color:#E65100
+    classDef output fill:#F3E5F5,stroke:#8E24AA,color:#4A148C
+
+    class A input
+    class B,D,G stage
+    class C,E,F,H filter
+    class I output
+```
+
+**Lý do dùng cascade:**
+- KenLM xử lý 100K docs/s → loại rác nhanh, tiết kiệm GPU cho tầng sau
+- Neural PPL chạy trên tập nhỏ hơn → chi phí GPU giảm 3-5×
+- Mỗi tầng bắt được loại noise khác nhau
+
+#### Lưu ý quan trọng khi dùng neural PPL cho tiếng Việt
+
+1. **PhoBERT tính pseudo-PPL, không phải true PPL**: BERT-based models không có true perplexity vì không phải autoregressive. Pseudo-PPL mask từng token rồi tính — chậm hơn O(N) lần so với autoregressive.
+
+2. **Qwen cho true PPL nhưng rất đắt**: Chạy Qwen 7B trên hàng tỷ documents là không thực tế. Chỉ nên dùng cho tầng lọc cuối hoặc sampling đánh giá.
+
+3. **Cần calibrate per domain**: PPL hội thoại tự nhiên thấp hơn PPL văn bản học thuật trên cùng model. Đừng dùng 1 threshold cho mọi domain.
+
+4. **Good/Bad KenLM ensemble**: Paper "Rethinking KenLM" [Kim et al., 2024, arXiv:2409.09613] đề xuất train 2 KenLM (Good trên data tốt, Bad trên spam/SNS) rồi ensemble — cải thiện recall từ 70% lên 89% so với Wiki KenLM truyền thống, vẫn chạy trên CPU. Đây là cải tiến đáng cân nhắc trước khi nhảy sang neural PPL.
+
+**Sở cứ bổ sung:** Kim et al. [2024, arXiv:2409.09613]: Good/Bad KenLM ensemble. PhoBERT [Nguyen & Nguyen, 2020, EMNLP Findings]: pre-trained Vietnamese LM. Salazar et al. [2020, ACL]: pseudo-perplexity từ masked LMs.
+
 ---
 
 ## M05. Deduplication
@@ -200,8 +398,30 @@ def make_minhash(text: str) -> MinHash:
 ```
 
 **Pipeline:**
-```
-All documents → Compute MinHash (5-gram shingles, 128 perms) → LSH index (threshold 0.8) → Cluster duplicates → Keep 1 per cluster (hoặc keep N nếu intentional upsampling) → Output
+```mermaid
+flowchart LR
+    A["All documents"] --> B["Compute MinHash (5-gram shingles, 128 perms)"]
+    B --> C["LSH index (threshold 0.8)"]
+    C --> D["Cluster duplicates"]
+    D --> E{"Intentional upsampling?"}
+
+    E -->|"No"| F["Keep 1 per cluster"]
+    E -->|"Yes"| G["Keep N per cluster"]
+
+    F --> H["Output"]
+    G --> H
+
+    %% Color styling
+    classDef input fill:#E3F2FD,stroke:#1E88E5,color:#0D47A1
+    classDef process fill:#E8F5E9,stroke:#43A047,color:#1B5E20
+    classDef decision fill:#FFF3E0,stroke:#FB8C00,color:#E65100
+    classDef output fill:#F3E5F5,stroke:#8E24AA,color:#4A148C
+
+    class A input
+    class B,C,D process
+    class E decision
+    class F,G process
+    class H output
 ```
 
 **KPI:**
@@ -215,7 +435,7 @@ All documents → Compute MinHash (5-gram shingles, 128 perms) → LSH index (th
 - Instruction data: cùng prompt template với different examples → không phải duplicate
 - Synthetic data: nếu generate từ cùng prompt → dễ bị near-duplicate → cần dedup riêng cho synthetic batch
 
-**Insight thực chiến:** Nhóm gốc đặt fuzzy < 5% — quá strict. OLMo-2 cố ý repeat mid-training data (3 runs × 50B tokens cùng data, rồi merge models) và thấy cải thiện. Moderate repetition trên HQ data = curriculum learning tự nhiên. Quan trọng là phân biệt "duplicate do crawl lỗi" (loại) vs "intentional upsampling" (giữ).
+**Insight:** OLMo-2 cố ý repeat mid-training data (3 runs × 50B tokens cùng data, rồi merge models) và thấy cải thiện. Moderate repetition trên HQ data = curriculum learning tự nhiên. Quan trọng là phân biệt "duplicate do crawl lỗi" (loại) vs "intentional upsampling" (giữ).
 
 **Sở cứ:** Lee et al. [2022, arXiv:2107.06499]: dedup cải thiện perplexity. DCLM [Li et al., 2024, arXiv:2406.11794]: Jaccard 0.8. OLMo-2 [Team OLMo, 2024, arXiv:2501.00656]: moderate repetition. SlimPajama [Shen et al., 2023]: ~50% dedup trên raw CC.
 
@@ -223,7 +443,7 @@ All documents → Compute MinHash (5-gram shingles, 128 perms) → LSH index (th
 
 ## M06. Tỷ lệ Stop-word & Ký tự đặc biệt
 
-**Bản chất:** Documents có quá nhiều symbols (emoji, special chars, bullet points) hoặc quá ít content words thường là boilerplate, navigation menus, hoặc auto-generated text. Gopher (DeepMind) đề xuất bộ heuristic rules kiểm tra tỷ lệ này. Tuy nhiên code và math tự nhiên có nhiều symbols (`{}[]()=+*`) nên phải bypass.
+**Bản chất:** Documents có quá nhiều symbols (emoji, special chars, bullet points) hoặc quá ít content words thường là boilerplate, navigation menus, hoặc auto-generated text. **Gopher (DeepMind)** đề xuất bộ heuristic rules kiểm tra tỷ lệ này. Tuy nhiên code và math tự nhiên có nhiều symbols (`{}[]()=+*`) nên phải bypass.
 
 **Công thức:**
 ```
@@ -241,8 +461,35 @@ def symbol_ratio(text: str) -> float:
 ```
 
 **Pipeline:**
-```
-Document → Detect domain → If code/math: bypass → Tokenize → Count symbols/stopwords → Filter → Output
+```mermaid
+flowchart LR
+    A["Document"] --> B["Detect domain"]
+
+    B -->|"code/math"| C["Bypass"]
+    B -->|"text"| D["Tokenize"]
+
+    D --> E["Count symbols/stopwords"]
+    E --> F{"Pass threshold?"}
+
+    F -->|"No"| G["Filter out"]
+    F -->|"Yes"| H["Output"]
+
+    C --> H
+
+    %% Color styling
+    classDef input fill:#E3F2FD,stroke:#1E88E5,color:#0D47A1
+    classDef process fill:#E8F5E9,stroke:#43A047,color:#1B5E20
+    classDef decision fill:#FFF3E0,stroke:#FB8C00,color:#E65100
+    classDef output fill:#F3E5F5,stroke:#8E24AA,color:#4A148C
+    classDef bypass fill:#ECEFF1,stroke:#607D8B,color:#263238
+    classDef reject fill:#FFEBEE,stroke:#E53935,color:#B71C1C
+
+    class A input
+    class B,D,E process
+    class F decision
+    class H output
+    class C bypass
+    class G reject
 ```
 
 **KPI:** Symbol/Word < 10% cho text tự nhiên. Bypass cho code/math.
@@ -252,9 +499,48 @@ Document → Detect domain → If code/math: bypass → Tokenize → Count symbo
 - Markdown formatting (`**bold**`, `- list item`): đừng đếm là symbol
 - Chemical formulas (`H₂O`, `CO₂`): chứa subscript/superscript → bypass
 
-**Insight thực chiến:** Chỉ tiêu này là "cheap filter" — chạy nhanh, loại được rác rõ ràng. Nhưng đừng quá aggressive. Gopher rules là starting point tốt, nhưng cần calibrate trên dataset cụ thể của bạn.
+**Insight:** Gopher rules là starting point tốt, nhưng cần calibrate trên dataset cụ thể của bạn.
 
 **Sở cứ:** Rae et al. [2021, "Gopher", arXiv:2112.11446]: bộ heuristic rules cho data filtering.
+```mermaid
+flowchart LR
+    A["Raw Web Data"] --> B["Tokenize"]
+
+    B --> C{"Length hợp lệ?<br>50<=words<=100000"}
+    C -->|"No"| X["Reject"]
+    C -->|"Yes"| D{"Avg word length hợp lệ?<br>3<=avg<=10"}
+
+    D -->|"No"| X
+    D -->|"Yes"| E{"Alpha ratio>=0.7?"}
+
+    E -->|"No"| X
+    E -->|"Yes"| F{"Symbol ratio<=0.3?"}
+
+    F -->|"No"| X
+    F -->|"Yes"| G{"Contains stopwords?"}
+
+    G -->|"No"| X
+    G -->|"Yes"| H{"Boilerplate?"}
+
+    H -->|"Yes"| X
+    H -->|"No"| I["Pass document"]
+
+    I --> J["Deduplication (MinHash/LSH)"]
+    J --> K["Clean Corpus"]
+
+    %% Color styling
+    classDef input fill:#E3F2FD,stroke:#1E88E5,color:#0D47A1
+    classDef process fill:#E8F5E9,stroke:#43A047,color:#1B5E20
+    classDef decision fill:#FFF3E0,stroke:#FB8C00,color:#E65100
+    classDef output fill:#F3E5F5,stroke:#8E24AA,color:#4A148C
+    classDef reject fill:#FFEBEE,stroke:#E53935,color:#B71C1C
+
+    class A input
+    class B,J process
+    class C,D,E,F,G,H decision
+    class I,K output
+    class X reject
+```
 
 ---
 
@@ -276,8 +562,29 @@ def token_count(text: str) -> int:
 ```
 
 **Pipeline:**
-```
-Document → Tokenize → Count tokens → Classify type (QA/Text/Reasoning) → Apply type-specific threshold → Filter → Output
+```mermaid
+flowchart LR
+    A["Document"] --> B["Tokenize"]
+    B --> C["Count tokens"]
+    C --> D["Classify type (QA/Text/Reasoning)"]
+    D --> E["Apply type-specific threshold"]
+    E --> F{"Pass threshold?"}
+
+    F -->|"No"| G["Filter out"]
+    F -->|"Yes"| H["Output"]
+
+    %% Color styling
+    classDef input fill:#E3F2FD,stroke:#1E88E5,color:#0D47A1
+    classDef process fill:#E8F5E9,stroke:#43A047,color:#1B5E20
+    classDef decision fill:#FFF3E0,stroke:#FB8C00,color:#E65100
+    classDef output fill:#F3E5F5,stroke:#8E24AA,color:#4A148C
+    classDef reject fill:#FFEBEE,stroke:#E53935,color:#B71C1C
+
+    class A input
+    class B,C,D,E process
+    class F decision
+    class H output
+    class G reject
 ```
 
 **KPI:**
@@ -295,9 +602,11 @@ Document → Tokenize → Count tokens → Classify type (QA/Text/Reasoning) →
 - Very long docs (> 8K tokens): OK cho mid-training nhưng cần check không phải concatenation
 - Reasoning traces bị cắt giữa chừng: loại — incomplete reasoning worse than no reasoning
 
-**Insight thực chiến:** Nhóm gốc đặt > 500 tokens cho tất cả — quá đơn giản. FLAN data (instruction tuning) thường 200-400 tokens và rất có giá trị. Ngược lại, reasoning traces < 1000 tokens thường là shallow reasoning, không đủ depth. Phân tier theo loại data.
+**Insight:** FLAN data (instruction tuning) thường 200-400 tokens và rất có giá trị. Ngược lại, reasoning traces < 1000 tokens thường là shallow reasoning, không đủ depth. Phân tier theo loại data.
 
-**Sở cứ:** OLMo-3 Dolmino: reasoning traces 5000-7000 chars (~1500-2000 tokens) [arXiv:2512.13961]. FLAN v2: short QA format [Longpre et al., 2023].
+**Sở cứ:** 
+OLMo-3 Dolmino: reasoning traces 5000-7000 chars (~1500-2000 tokens) [arXiv:2512.13961]. 
+FLAN v2: short QA format [Longpre et al., 2023].
 
 ---
 
@@ -388,13 +697,13 @@ Document → Detect domain → If code: bypass (dùng lint score thay thế) →
 - Technical jargon: classifier có thể đánh thấp text chuyên ngành → calibrate trên domain-specific sample
 - Synthetic text: thường có fluency cao bất thường (LLM viết mượt) → fluency cao ≠ quality cao
 
-**Insight thực chiến:** Fluency classifier là "quality gate" quan trọng nhất sau dedup. FineWeb-Edu chứng minh: chỉ giữ score ≥ 3 (top ~10% web data) → MMLU +4.8%, ARC +3.2%. Nhưng đừng dùng threshold quá cao (≥ 4) — dataset sẽ quá nhỏ và biased toward educational content.
+**Insight:** Fluency classifier là "quality gate" quan trọng nhất sau dedup. FineWeb-Edu chứng minh: chỉ giữ score ≥ 3 (top ~10% web data) → MMLU +4.8%, ARC +3.2%. Nhưng đừng dùng threshold quá cao (≥ 4) — dataset sẽ quá nhỏ và biased toward educational content.
 
 **Sở cứ:** FineWeb-Edu classifier [HuggingFace, 2024]: F1=82% ở threshold 3, trained trên 450K Llama3-70B annotations. FineWeb [Penedo et al., 2024, arXiv:2406.17557].
 
 ---
 
-## M10. Khả năng tự xác minh (Verifiable)
+## M10. Khả năng xác minh (Verifiable)
 
 **Bản chất:** Đây là chỉ tiêu đặc thù cho mid-training — nơi synthetic reasoning data chiếm tỷ lệ lớn. Code phải chạy được, math phải đúng đáp án, instruction phải thỏa constraints. Verification tự động là cách duy nhất đảm bảo quality ở scale lớn. OLMo-3 Dolci pipeline: generate → verify → filter.
 
@@ -432,8 +741,32 @@ def verify_code(code: str, test_cases: str) -> bool:
 ```
 
 **Pipeline:**
-```
-Synthetic sample → Parse (problem, solution, answer) → Route by domain → Execute verification → Pass: keep, Fail: discard → Output
+```mermaid
+flowchart LR
+    A["Synthetic sample"] --> B["Parse (problem, solution, answer)"]
+    B --> C["Route by domain"]
+    C --> D["Execute verification"]
+    D --> E{"Pass?"}
+
+    E -->|"Yes"| F["Keep"]
+    E -->|"No"| G["Discard"]
+
+    F --> H["Output"]
+
+    %% Color styling
+    classDef input fill:#E3F2FD,stroke:#1E88E5,color:#0D47A1
+    classDef process fill:#E8F5E9,stroke:#43A047,color:#1B5E20
+    classDef decision fill:#FFF3E0,stroke:#FB8C00,color:#E65100
+    classDef output fill:#F3E5F5,stroke:#8E24AA,color:#4A148C
+    classDef reject fill:#FFEBEE,stroke:#E53935,color:#B71C1C
+    classDef keep fill:#E8F5E9,stroke:#2E7D32,color:#1B5E20
+
+    class A input
+    class B,C,D process
+    class E decision
+    class F keep
+    class G reject
+    class H output
 ```
 
 **KPI:** Code: 100% test pass. Math: 100% answer correct. Instruction: ≥ 95% constraints met. Loại hoàn toàn samples có đáp án/code sai.
@@ -444,7 +777,7 @@ Synthetic sample → Parse (problem, solution, answer) → Route by domain → E
 - Multiple correct answers: "list 3 examples of..." → cần flexible checker
 - Partial correctness: code pass 4/5 test cases → tuỳ policy (OLMo-3 loại, có thể giữ nếu pass ≥ 80%)
 
-**Insight thực chiến:** Đây là chỉ tiêu mạnh nhất của nhóm — ít team có. Nhưng cần lưu ý: verification chỉ check correctness, không check quality of reasoning. Một solution đúng nhưng reasoning trace nonsensical vẫn pass → kết hợp với M09 Fluency và M16 Compression để catch.
+**Insight:** Đây là chỉ tiêu mạnh nhất. Nhưng cần lưu ý: verification chỉ check correctness, không check quality of reasoning.
 
 **Sở cứ:** OLMo-3 Dolci [arXiv:2512.13961]: sympy cho math, test cases cho code. DeepSeekMath [Shao et al., 2024, arXiv:2402.03300]: verification pipeline.
 
@@ -492,7 +825,7 @@ Candidate source → Prepare 5B token sample → Mix with 5B web baseline → An
 - Source chỉ tốt ở scale lớn: microannealing 5B tokens có thể miss → chạy thêm 20B test cho borderline cases
 - Diminishing returns: source A tốt một mình, source B tốt một mình, nhưng A+B không tốt hơn A → cần integration test
 
-**Insight thực chiến:** Đây là chỉ tiêu tốn compute nhất nhưng cũng quan trọng nhất. OLMo-3 chạy 5 rounds integration tests. Nếu budget hạn chế: dùng model nhỏ (1B) làm proxy — kết quả correlate tốt với model lớn cho hầu hết benchmarks. Mỗi microannealing run ~vài giờ trên 8 GPUs, rẻ hơn nhiều so với train sai data rồi phải retrain.
+**Insight:** Đây là chỉ tiêu tốn compute nhất nhưng cũng quan trọng nhất. OLMo-3 chạy 5 rounds integration tests. Nếu budget hạn chế: dùng model nhỏ (1B) làm proxy — kết quả correlate tốt với model lớn cho hầu hết benchmarks. Mỗi microannealing run ~vài giờ trên 8 GPUs, rẻ hơn nhiều so với train sai data rồi phải retrain.
 
 **Sở cứ:** OLMo-3 [arXiv:2512.13961]: microannealing + 5 rounds integration tests. OLMo-2 [arXiv:2501.00656]: mid-training lift +10.6 avg points. RegMix [Liu et al., 2024, arXiv:2407.01492]: proxy experiments cho data mixing.
 
@@ -530,10 +863,30 @@ def check_synthetic_governance(doc: dict) -> dict:
 ```
 
 **Pipeline:**
-```
-Synthetic batch → Tag metadata (source_model, date, method) → Verify (M10) → Dedup within batch → Check diversity (template distribution) → Compute batch synthetic ratio → If total > 40%: downsample → Output
-```
+```mermaid
+flowchart LR
+    A["Synthetic batch"] --> B["Tag metadata (source_model, date, method)"]
+    B --> C["Verify (M10)"]
+    C --> D["Dedup within batch"]
+    D --> E["Check diversity (template distribution)"]
+    E --> F["Compute batch synthetic ratio"]
+    F --> G{"Total ratio<=40%?"}
 
+    G -->|"Yes"| H["Output"]
+    G -->|"No"| I["Downsample"]
+    I --> H
+
+    %% Color styling
+    classDef input fill:#E3F2FD,stroke:#1E88E5,color:#0D47A1
+    classDef process fill:#E8F5E9,stroke:#43A047,color:#1B5E20
+    classDef decision fill:#FFF3E0,stroke:#FB8C00,color:#E65100
+    classDef output fill:#F3E5F5,stroke:#8E24AA,color:#4A148C
+
+    class A input
+    class B,C,D,E,F,I process
+    class G decision
+    class H output```
+```
 **KPI:**
 
 | Rule | KPI | Measurement |
@@ -587,8 +940,32 @@ def kl_divergence(p_dist: dict, q_dist: dict) -> float:
 ```
 
 **Pipeline:**
-```
-Pretraining domain distribution → Mid-training domain distribution → Compute KL divergence → If KL > 0.5: adjust mix (add more pretraining data) → Verify ContinuityRatio ≥ 50% → Output
+```mermaid
+flowchart LR
+    A["Pretraining domain distribution"] --> C["Compute KL divergence"]
+    B["Mid-training domain distribution"] --> C
+
+    C --> D{"KL<=0.5?"}
+
+    D -->|"Yes"| F["Verify ContinuityRatio>=50%"]
+    D -->|"No"| E["Adjust mix (add more pretraining data)"]
+    E --> F
+
+    F --> G{"ContinuityRatio>=50%?"}
+
+    G -->|"Yes"| H["Output"]
+    G -->|"No"| E
+
+    %% Color styling
+    classDef input fill:#E3F2FD,stroke:#1E88E5,color:#0D47A1
+    classDef process fill:#E8F5E9,stroke:#43A047,color:#1B5E20
+    classDef decision fill:#FFF3E0,stroke:#FB8C00,color:#E65100
+    classDef output fill:#F3E5F5,stroke:#8E24AA,color:#4A148C
+
+    class A,B input
+    class C,E,F process
+    class D,G decision
+    class H output
 ```
 
 **KPI:**
@@ -599,7 +976,7 @@ Pretraining domain distribution → Mid-training domain distribution → Compute
 - Intentional domain shift: mid-training cố ý tăng code/math → KL sẽ cao → OK nếu ContinuityRatio vẫn ≥ 50%
 - New domains: synthetic reasoning data không có trong pretraining → tính là "new", không tính vào continuity
 
-**Insight thực chiến:** OpenCoder giữ 84% pretraining data — rất conservative. Zamba giữ 60%. OLMo-3 giữ web data trong Dolmino mix. Rule of thumb: bắt đầu ở 60% continuity, giảm dần nếu benchmark lift (M11) vẫn positive. Nếu thấy regression trên general benchmarks (MMLU, ARC) → tăng continuity ratio.
+**Insight:** OpenCoder giữ 84% pretraining data — rất conservative. Zamba giữ 60%. OLMo-3 giữ web data trong Dolmino mix. Rule of thumb: bắt đầu ở 60% continuity, giảm dần nếu benchmark lift (M11) vẫn positive. Nếu thấy regression trên general benchmarks (MMLU, ARC) → tăng continuity ratio.
 
 **Sở cứ:** OpenCoder [Huang et al., 2024, arXiv:2411.04905]: 84% continuity. Zamba [Glorioso et al., 2024]: 60% pretraining + 40% HQ. Mo et al. [2025, arXiv:2510.06826]: "maintaining distributional continuity prevents catastrophic forgetting".
 
@@ -633,8 +1010,23 @@ def domain_stats(docs: list) -> dict:
 ```
 
 **Pipeline:**
-```
-All documents → Tag domain (auto-classifier or metadata) → Count tokens per domain → Compute ratios → Compare with target → Adjust sampling weights → Output
+```mermaid
+flowchart LR
+    A["All documents"] --> B["Tag domain (auto-classifier or metadata)"]
+    B --> C["Count tokens per domain"]
+    C --> D["Compute ratios"]
+    D --> E["Compare with target"]
+    E --> F["Adjust sampling weights"]
+    F --> G["Output"]
+
+    %% Color styling
+    classDef input fill:#E3F2FD,stroke:#1E88E5,color:#0D47A1
+    classDef process fill:#E8F5E9,stroke:#43A047,color:#1B5E20
+    classDef output fill:#F3E5F5,stroke:#8E24AA,color:#4A148C
+
+    class A input
+    class B,C,D,E,F process
+    class G output
 ```
 
 **KPI:**
@@ -653,7 +1045,7 @@ All documents → Tag domain (auto-classifier or metadata) → Count tokens per 
 - Model chuyên math: math có thể lên 35-70% (MiMo: ~70% code+math) → KPI khác
 - General-purpose model: cần balance → dùng ranges trên
 
-**Insight thực chiến:** Không có "golden ratio" — phụ thuộc mục tiêu model. OLMo-3 dùng swarm optimization để tìm ratio tối ưu. Nếu không có compute cho optimization: bắt đầu với SmolLM2 ratios (58/24/14/4) rồi adjust dựa trên M11 benchmark lift. Quan trọng: code+math nên chiếm ≥ 30% — đây là trend chung của mọi model 2024-2025.
+**Insight:** Không có "golden ratio" — phụ thuộc mục tiêu model. OLMo-3 dùng swarm optimization để tìm ratio tối ưu. Nếu không có compute cho optimization: bắt đầu với SmolLM2 ratios (58/24/14/4) rồi adjust dựa trên M11 benchmark lift. Quan trọng: code+math nên chiếm ≥ 30% — đây là trend chung của mọi model 2024-2025.
 
 **Sở cứ:** Mo et al. [2025, arXiv:2510.06826]: Table II tổng hợp data mix của 15+ models. SmolLM2 [Allal et al., 2025, arXiv:2502.02737]: ablation chi tiết. OLMo-3 [arXiv:2512.13961]: swarm optimization.
 
@@ -684,8 +1076,37 @@ def contamination_check(doc_text: str, eval_text: str, n: int = 8) -> float:
 ```
 
 **Pipeline:**
-```
-Collect all eval benchmarks (MMLU, GSM8K, HumanEval, ARC, MATH, BBH...) → Build 8-gram index → Scan every mid-training document → Flag if overlap ≥ 0.8 → Remove flagged docs → Manual review top 100 borderline cases → Output
+```mermaid
+flowchart LR
+    A["Collect all eval benchmarks (MMLU, GSM8K, HumanEval, ARC, MATH, BBH...)"] --> B["Build 8-gram index"]
+    B --> C["Scan every mid-training document"]
+    C --> D{"Overlap>=0.8?"}
+
+    D -->|"Yes"| E["Flag document"]
+    D -->|"No"| H["Keep"]
+
+    E --> F["Remove flagged docs"]
+    F --> G["Manual review top 100 borderline cases"]
+    G --> I["Output"]
+
+    H --> I
+
+    %% Color styling
+    classDef input fill:#E3F2FD,stroke:#1E88E5,color:#0D47A1
+    classDef process fill:#E8F5E9,stroke:#43A047,color:#1B5E20
+    classDef decision fill:#FFF3E0,stroke:#FB8C00,color:#E65100
+    classDef output fill:#F3E5F5,stroke:#8E24AA,color:#4A148C
+    classDef flag fill:#FFF8E1,stroke:#F9A825,color:#F57F17
+    classDef reject fill:#FFEBEE,stroke:#E53935,color:#B71C1C
+
+    class A input
+    class B,C process
+    class D decision
+    class E flag
+    class F reject
+    class G process
+    class H process
+    class I output
 ```
 
 **KPI:**
@@ -733,8 +1154,31 @@ def compression_ratio(text: str) -> float:
 ```
 
 **Pipeline:**
-```
-Document → Filter: chỉ áp dụng cho docs ≥ 2000 tokens → Compute GZIP ratio → Loại < 0.15 (repetitive) và > 0.85 (noise) → Output
+```mermaid
+flowchart LR
+    A["Document"] --> B["Count tokens"]
+    B --> C{"Tokens>=2000?"}
+
+    C -->|"No"| H["Output"]
+    C -->|"Yes"| D["Compute GZIP ratio"]
+
+    D --> E{"0.15<=ratio<=0.85?"}
+
+    E -->|"No"| F["Filter out"]
+    E -->|"Yes"| H["Output"]
+
+    %% Color styling
+    classDef input fill:#E3F2FD,stroke:#1E88E5,color:#0D47A1
+    classDef process fill:#E8F5E9,stroke:#43A047,color:#1B5E20
+    classDef decision fill:#FFF3E0,stroke:#FB8C00,color:#E65100
+    classDef output fill:#F3E5F5,stroke:#8E24AA,color:#4A148C
+    classDef reject fill:#FFEBEE,stroke:#E53935,color:#B71C1C
+
+    class A input
+    class B,D process
+    class C,E decision
+    class H output
+    class F reject
 ```
 
 **KPI:**
@@ -755,15 +1199,15 @@ Document → Filter: chỉ áp dụng cho docs ≥ 2000 tokens → Compute GZIP 
 
 # Nhóm D-Logic — Đo cấu trúc lập luận (Data Logic / Reasoning Structure)
 
-> Nhóm chỉ tiêu riêng đo chất lượng cấu trúc suy luận trong data. M01-M16 đo "data có sạch, đúng, đủ không". D-Logic đo "data có dạy model suy luận tốt không".
+> Nhóm chỉ tiêu riêng đo chất lượng cấu trúc suy luận trong data. nhóm chỉ tiêu D-Logic đo "data có dạy model suy luận tốt không".
 >
-> **Gap mà nhóm này lấp:** Một reasoning trace có thể fluent (M09 pass), đáp án đúng (M10 pass), không repetitive (M16 pass), nhưng logic chain rời rạc, nhảy bước, hoặc chứa bước thừa → model học được "đáp án" nhưng không học được "cách suy luận".
+> **Gap mà nhóm này cải thiện:** Một reasoning trace có thể fluent (M09 pass), đáp án đúng (M10 pass), không repetitive (M16 pass), nhưng logic chain rời rạc, nhảy bước, hoặc chứa bước thừa → model học được "đáp án" nhưng không học được "cách suy luận".
 
 ---
 
 ## D17. Step Completeness — Tính đầy đủ bước suy luận
 
-**Bản chất:** Reasoning trace tốt phải có chuỗi bước liên tục từ problem → conclusion, không nhảy bước. "Nhảy bước" = kết luận xuất hiện mà không có tiền đề dẫn tới. Orca (Microsoft) chứng minh: traces có đầy đủ intermediate steps giúp model nhỏ đạt performance gần model lớn. s1 (Muennighoff et al., 2025) cho thấy chỉ 1000 samples có reasoning budget đầy đủ đã đủ unlock reasoning.
+**Bản chất:** Reasoning trace tốt phải có chuỗi bước liên tục từ problem → conclusion, không nhảy bước. "Nhảy bước" = kết luận xuất hiện mà không có tiền đề dẫn tới. Orca (Microsoft) chứng minh: traces có đầy đủ **intermediate steps** giúp model nhỏ đạt performance gần model lớn. [s1 (Muennighoff et al., 2025)] cho thấy chỉ 1000 samples có reasoning budget đầy đủ đã đủ unlock reasoning.
 
 **Công thức:**
 ```
@@ -811,8 +1255,34 @@ Rate the reasoning trace 1-5:
 ```
 
 **Pipeline:**
-```
-Reasoning trace → Split into steps → Count markers → Compute MarkerDensity → If borderline (0.2-0.4): run LLM-Judge → Score → Filter < 2 → Output
+```mermaid
+flowchart LR
+    A["Reasoning trace"] --> B["Split into steps"]
+    B --> C["Count markers"]
+    C --> D["Compute MarkerDensity"]
+    D --> E{"Borderline (0.2<=density<=0.4)?"}
+
+    E -->|"Yes"| F["Run LLM-Judge"]
+    F --> G["Score"]
+    G --> H{"Score>=2?"}
+
+    H -->|"No"| I["Filter out"]
+    H -->|"Yes"| J["Output"]
+
+    E -->|"No"| J
+
+    %% Color styling
+    classDef input fill:#E3F2FD,stroke:#1E88E5,color:#0D47A1
+    classDef process fill:#E8F5E9,stroke:#43A047,color:#1B5E20
+    classDef decision fill:#FFF3E0,stroke:#FB8C00,color:#E65100
+    classDef output fill:#F3E5F5,stroke:#8E24AA,color:#4A148C
+    classDef reject fill:#FFEBEE,stroke:#E53935,color:#B71C1C
+
+    class A input
+    class B,C,D,F,G process
+    class E,H decision
+    class J output
+    class I reject
 ```
 
 **KPI:**
@@ -828,7 +1298,9 @@ Reasoning trace → Split into steps → Count markers → Compute MarkerDensity
 - Implicit reasoning: text viết tốt có thể có logic chặt mà không dùng explicit markers → LLM-Judge bắt được, rule-based miss → dùng LLM-Judge cho borderline cases
 - Backtracking: "Wait, that's wrong. Let me reconsider..." → đây là reasoning tốt, không phải nhảy bước → LLM-Judge cần handle
 
-**Insight thực chiến:** Rule-based marker density là cheap pre-filter (microseconds per doc). LLM-Judge chính xác hơn nhưng đắt (~$0.01/trace với GPT-4). Strategy: dùng marker density loại bottom 20% (score < 0.15), dùng LLM-Judge cho top 30% borderline. Orca chứng minh: model 13B trained trên detailed traces đạt performance ngang GPT-3.5 — chất lượng reasoning trace quan trọng hơn số lượng.
+**Insight:** Rule-based marker density là cheap pre-filter (microseconds per doc). LLM-Judge chính xác hơn nhưng đắt (~$0.01/trace với GPT-4). Strategy: dùng marker density loại bottom 20% (score < 0.15), dùng LLM-Judge cho top 30% borderline. Orca chứng minh: model 13B trained trên detailed traces đạt performance ngang GPT-3.5 — chất lượng reasoning trace quan trọng hơn số lượng.
+
+**LLM-as-a-Judge** ( LLM-Judge) là một phương pháp đánh giá chất lượng đầu ra của các mô hình ngôn ngữ lớn (LLM) bằng cách sử dụng một LLM khác (thường là mô hình mạnh hơn như GPT-4o, Claude 3.5 Sonnet) để chấm điểm, thay vì sử dụng con người hoặc các công thức toán học truyền thống.
 
 **Sở cứ:** Orca [Mukherjee et al., 2023, arXiv:2306.02707]: detailed reasoning traces giúp model nhỏ. s1 [Muennighoff et al., 2025, arXiv:2501.19393]: 1000 samples đủ nếu reasoning budget đầy đủ. Qwen-2.5 [Yang et al., 2024]: step-by-step verification.
 
@@ -902,7 +1374,7 @@ Reasoning trace → Split into steps → Run NLI on adjacent pairs → Flag cont
 - Code debugging traces: "This approach fails because..." → negation of previous approach → hợp lệ nếu explicit
 - Conditional reasoning: "If A then B. If not A then C." → không phải contradiction
 
-**Insight thực chiến:** NLI model (DeBERTa-v3) chạy nhanh (~10ms per pair) nhưng false positive cao trên backtracking. Strategy: NLI làm pre-filter, LLM-Judge confirm. Lightman et al. chứng minh: process-level verification (check từng bước) hiệu quả hơn outcome-level (chỉ check đáp án cuối) — đây chính là lý do cần D18 bổ sung cho M10.
+**Insight:** NLI model (DeBERTa-v3) chạy nhanh (~10ms per pair) nhưng false positive cao trên backtracking. Strategy: NLI làm pre-filter, LLM-Judge confirm. Lightman et al. chứng minh: process-level verification (check từng bước) hiệu quả hơn outcome-level (chỉ check đáp án cuối) — đây chính là lý do cần D18 bổ sung cho M10.
 
 **Sở cứ:** Lightman et al. [2023, arXiv:2305.20050]: process reward models, step-level verification. Ling et al. [2024, arXiv:2406.06592]: self-contradiction patterns in LLM reasoning. Wang et al. [2023, arXiv:2305.11738]: self-consistency improves reasoning.
 

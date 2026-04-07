@@ -143,3 +143,279 @@ Thời gian = 2.48×10²³ / 1.125×10¹⁵ = 2.2×10⁸ giây
 | TDP | 1,000W | 700W |
 
 → B200 mạnh gấp ~2.3x H100 ở BF16. Cùng bài toán train OLMo-3 7B, dùng H100 sẽ cần ~2.3x nhiều GPU hơn hoặc train lâu hơn 2.3x.
+
+### 3. Post-training: SFT, DPO, RLVR
+
+Sau khi pretraining xong, model chỉ biết "dự đoán token tiếp theo" — nó chưa biết trả lời câu hỏi, tuân theo chỉ dẫn, hay suy luận. Post-training là giai đoạn dạy model những kỹ năng đó, gồm 3 bước chính:
+
+```
+Base Model ──→ SFT ──→ DPO ──→ RLVR ──→ Final Model
+(biết ngôn ngữ)  (biết trả lời) (biết chọn câu tốt) (biết suy luận)
+```
+
+#### 3.1 SFT — Supervised Fine-Tuning (Tinh chỉnh có giám sát)
+
+**Mục đích**: Dạy model cách trả lời theo format mong muốn.
+
+**Cách hoạt động**: Cho model xem hàng triệu cặp (câu hỏi, câu trả lời mẫu) và train nó bắt chước.
+
+```
+Input:  "Giải phương trình x² - 5x + 6 = 0"
+Output: "Ta có: x² - 5x + 6 = (x-2)(x-3) = 0
+         Vậy x = 2 hoặc x = 3"
+```
+
+**Ví dụ thực tế trong OLMo 3**:
+- Dataset: Dolci Think SFT — ~2.3M examples
+- Domains: math, code, science, chat, instruction following
+- Completions được generate bởi DeepSeek-R1 hoặc QwQ-32B, rồi lọc chất lượng
+
+**Ưu điểm**: Đơn giản, hiệu quả, model nhanh chóng học được format output.
+
+**Hạn chế**: Model chỉ học bắt chước — nếu data mẫu có lỗi, model cũng học lỗi. Không phân biệt được câu trả lời "tốt" vs "tạm được".
+
+---
+
+#### 3.2 DPO — Direct Preference Optimization (Tối ưu trực tiếp theo sở thích)
+
+**Mục đích**: Dạy model phân biệt câu trả lời tốt vs xấu, ưu tiên sinh ra câu tốt hơn.
+
+**Cách hoạt động**: Cho model xem các cặp so sánh (chosen vs rejected) cho cùng một câu hỏi:
+
+```
+Câu hỏi: "Viết hàm sort trong Python"
+
+✅ Chosen (tốt):
+def sort_list(arr):
+    return sorted(arr)
+
+❌ Rejected (xấu):
+def sort_list(arr):
+    # TODO: implement later
+    pass
+```
+
+Model được train để tăng xác suất sinh ra chosen và giảm xác suất sinh ra rejected.
+
+**Công thức trực giác**:
+```
+Loss = -log(P(chosen) / P(rejected))
+→ Muốn loss nhỏ → P(chosen) phải >> P(rejected)
+→ Model học ưu tiên câu trả lời tốt hơn
+```
+
+**Kỹ thuật Delta Learning trong OLMo 3**:
+- Chosen: sinh bởi model mạnh (Qwen-3-32B)
+- Rejected: sinh bởi model yếu (Qwen-3-0.6B)
+- Chênh lệch chất lượng lớn → model học phân biệt dễ hơn
+
+**So sánh SFT vs DPO**:
+
+| | SFT | DPO |
+|--|-----|-----|
+| Data | (input, output) | (input, chosen, rejected) |
+| Học gì | Bắt chước câu trả lời mẫu | Phân biệt tốt vs xấu |
+| Tín hiệu | Tuyệt đối (đây là đáp án đúng) | Tương đối (cái này tốt hơn cái kia) |
+
+---
+
+#### 3.3 RLVR — Reinforcement Learning with Verifiable Rewards (Học tăng cường với phần thưởng kiểm chứng được)
+
+**Mục đích**: Dạy model tự cải thiện khả năng suy luận bằng cách thử-sai và nhận phản hồi.
+
+**Cách hoạt động**:
+
+```
+1. Cho model một bài toán
+2. Model tự sinh ra nhiều lời giải (rollouts)
+3. Kiểm tra từng lời giải: đúng → reward = 1, sai → reward = 0
+4. Cập nhật model: tăng xác suất sinh lời giải đúng, giảm xác suất sinh lời giải sai
+5. Lặp lại hàng nghìn lần
+```
+
+**Ví dụ cụ thể**:
+```
+Bài toán: "2 + 3 × 4 = ?"
+
+Rollout 1: "2 + 3 × 4 = 2 + 12 = 14" → ✅ reward = 1
+Rollout 2: "2 + 3 × 4 = 5 × 4 = 20" → ❌ reward = 0
+Rollout 3: "2 + 3 × 4 = 14"          → ✅ reward = 1
+
+→ Model học: cách giải 1 và 3 tốt, tránh cách giải 2
+```
+
+**"Verifiable" nghĩa là gì?**
+
+Reward phải kiểm chứng được bằng rule, không cần con người đánh giá:
+
+| Domain | Cách verify |
+|--------|------------|
+| Math | So sánh đáp số với đáp án đúng |
+| Code | Chạy test cases, đếm số test pass |
+| Instruction following | Kiểm tra ràng buộc cụ thể (độ dài, format...) |
+| Chat (không verifiable) | Dùng LLM judge thay thế |
+
+**Thuật toán GRPO (Group Relative Policy Optimization)**:
+
+OLMo 3 dùng GRPO — một biến thể của PPO đơn giản hơn:
+
+```
+Với mỗi câu hỏi q:
+  1. Sinh G câu trả lời {o₁, o₂, ..., oG}
+  2. Tính reward cho mỗi câu: {r₁, r₂, ..., rG}
+  3. Tính advantage: Aᵢ = (rᵢ - mean(r)) / std(r)
+     → Câu trả lời tốt hơn trung bình nhóm → advantage > 0
+     → Câu trả lời kém hơn trung bình nhóm → advantage < 0
+  4. Cập nhật model: tăng xác suất câu có advantage > 0
+```
+
+Điểm khác biệt so với RLHF truyền thống: GRPO **không cần train một reward model riêng** — nó so sánh các câu trả lời trong cùng nhóm với nhau.
+
+---
+
+#### So sánh tổng hợp 3 phương pháp
+
+| | SFT | DPO | RLVR |
+|--|-----|-----|------|
+| **Ẩn dụ** | Học sinh chép bài mẫu | Học sinh so sánh 2 bài, chọn bài tốt hơn | Học sinh tự làm bài, được chấm điểm, tự cải thiện |
+| **Tín hiệu học** | Đáp án mẫu | Cặp so sánh (tốt/xấu) | Reward (đúng/sai) |
+| **Khám phá** | Không (chỉ bắt chước) | Hạn chế (chọn từ 2 có sẵn) | Cao (tự sinh nhiều cách giải) |
+| **Chi phí** | Thấp | Trung bình | Cao (cần nhiều inference) |
+| **Hiệu quả cho** | Format, kiến thức cơ bản | Alignment, chất lượng output | Suy luận, giải quyết vấn đề |
+
+#### Pipeline trong OLMo 3
+
+```
+Base Model
+    │
+    ▼
+SFT (2.3M examples, 2 epochs)
+    │  → Model biết format, biết output reasoning trace
+    ▼
+DPO (150-200K preference pairs)
+    │  → Model biết chọn câu trả lời chất lượng hơn
+    ▼
+RLVR/GRPO (~100K prompts, math + code + IF + chat)
+    │  → Model tự cải thiện suy luận qua thử-sai
+    ▼
+OLMo 3 Think (reasoning model)
+```
+
+### 4. Fully Open Models vs Open-Weight Models
+
+Hai khái niệm này thường bị nhầm lẫn. Sự khác biệt nằm ở **mức độ công khai** của các thành phần tạo nên model.
+
+#### 4.1 Open-Weight Models (Mô hình mở trọng số)
+
+**Chỉ công khai weights** (file trọng số đã train xong) — đủ để chạy inference và fine-tune, nhưng **không thể tái tạo lại quá trình training**.
+
+Giống như được tặng một chiếc bánh thành phẩm: bạn ăn được, cắt được, nhưng không biết công thức, nguyên liệu, hay nhiệt độ lò nướng.
+
+**Những gì ĐƯỢC công khai:**
+- ✅ Model weights (file `.safetensors`, `.bin`)
+- ✅ Tokenizer
+- ✅ Technical report (mô tả kiến trúc, kết quả benchmark)
+- ✅ Inference code
+
+**Những gì KHÔNG công khai:**
+- ❌ Training data (dùng data gì, tỷ lệ bao nhiêu)
+- ❌ Training code (cách train cụ thể)
+- ❌ Training recipe (hyperparameters, learning rate schedule chi tiết)
+- ❌ Intermediate checkpoints (các bước giữa chừng)
+- ❌ Data processing pipeline (cách lọc, trộn data)
+
+**Ví dụ điển hình:**
+
+| Model | Tổ chức | Công khai | Không công khai |
+|-------|---------|-----------|-----------------|
+| **LLaMA 3.1** | Meta | Weights, tokenizer, report | Training data, code, recipe |
+| **Qwen 2.5** | Alibaba | Weights, tokenizer, report | Training data, mixing ratio |
+| **DeepSeek-V3** | DeepSeek | Weights, report chi tiết | Training data cụ thể |
+| **Gemma 3** | Google | Weights, report | Training data, code |
+| **Mistral** | Mistral AI | Weights | Hầu hết mọi thứ khác |
+
+**Hệ quả thực tế:**
+- Bạn có thể dùng LLaMA 3.1 để build sản phẩm → ✅
+- Bạn muốn hiểu tại sao LLaMA 3.1 giỏi math → khó, vì không biết data mix
+- Bạn muốn train lại LLaMA 3.1 từ đầu → không thể, thiếu data và recipe
+- Bạn muốn kiểm tra data contamination (data train bị trùng data test) → không thể
+
+---
+
+#### 4.2 Fully Open Models (Mô hình mở hoàn toàn)
+
+**Công khai toàn bộ**: weights, data, code, recipe, checkpoints — đủ để **bất kỳ ai cũng có thể tái tạo chính xác** quá trình training từ đầu đến cuối.
+
+Giống như được cho cả công thức, nguyên liệu, video quay từng bước, và nhiệt độ lò chính xác. Bạn có thể nướng lại chiếc bánh y hệt.
+
+**Những gì ĐƯỢC công khai:**
+- ✅ Tất cả những gì open-weight có
+- ✅ **Training data** (toàn bộ dataset, có thể download)
+- ✅ **Training code** (reproduce được)
+- ✅ **Training recipe** (hyperparameters, schedule, mixing ratios)
+- ✅ **Intermediate checkpoints** (model ở từng giai đoạn)
+- ✅ **Data processing pipeline** (code lọc, trộn, đánh giá data)
+- ✅ **Evaluation code** (benchmark suite)
+
+**Ví dụ điển hình:**
+
+| Model | Tổ chức | Đặc biệt |
+|-------|---------|-----------|
+| **OLMo 3** | AI2 | Mọi thứ trên HuggingFace + GitHub, kể cả data Dolma 3 (9T tokens) |
+| **OLMo 2** | AI2 | Phiên bản trước, cũng fully open |
+| **Pythia** | EleutherAI | 154 checkpoints công khai cho mỗi model size |
+| **BLOOM** | BigScience | Dataset ROOTS công khai |
+
+**OLMo 3 công khai những gì cụ thể:**
+
+```
+OLMo 3 Artifacts
+├── Weights:        allenai/Olmo-3-1125-32B (HuggingFace)
+├── Training data:
+│   ├── Dolma 3 Pool:     allenai/dolma3_pool (9T tokens)
+│   ├── Dolma 3 Mix:      allenai/dolma3_mix-6T-1025
+│   ├── Dolmino Mix:      allenai/dolma3_dolmino_mix-100B-1125
+│   └── Longmino Pool:    allenai/dolma3_longmino_pool
+├── Post-training data:
+│   ├── Dolci Think SFT:  allenai/Dolci-Think-SFT-7B
+│   ├── Dolci Think DPO:  allenai/Dolci-Think-DPO-32B
+│   └── Dolci Think RL:   allenai/Dolci-Think-RL-32B
+├── Training code:     github.com/allenai/OLMo-core
+├── Eval code:         github.com/allenai/olmes
+└── Checkpoints:       Mọi giai đoạn (pretrain, midtrain, SFT, DPO, RL)
+```
+
+---
+
+#### 4.3 So sánh trực quan
+
+```
+                    Closed    Open-Weight    Fully Open
+                    (GPT-4)   (LLaMA 3.1)    (OLMo 3)
+                    ───────   ───────────    ──────────
+Dùng model          ✅ API     ✅ Local        ✅ Local
+Fine-tune           ❌         ✅              ✅
+Biết kiến trúc      ❌         ✅              ✅
+Biết data gì        ❌         ❌              ✅
+Train lại từ đầu    ❌         ❌              ✅
+Nghiên cứu data     ❌         ❌              ✅
+Kiểm tra contamination ❌      ❌              ✅
+```
+
+#### 4.4 Tại sao Fully Open quan trọng cho nghiên cứu?
+
+**Ví dụ thực tế**: Có nghiên cứu phát hiện rằng RLVR với random rewards vẫn cải thiện performance trên Qwen 2.5. Điều này rất kỳ lạ — reward ngẫu nhiên sao lại giúp model tốt hơn?
+
+- Với Qwen 2.5 (open-weight): **không thể kiểm tra** liệu data test đã bị lẫn vào data train hay chưa → không kết luận được
+- Với OLMo 3 (fully open): **kiểm tra được** → phát hiện khi dùng data đã decontaminate, hiện tượng này **biến mất** → nguyên nhân có thể là data contamination
+
+→ Không có fully open models, nhiều kết luận nghiên cứu có thể sai mà không ai biết.
+
+#### 4.5 Trade-off
+
+| | Open-Weight | Fully Open |
+|--|-------------|------------|
+| **Performance** | Thường cao hơn | Thường thấp hơn một chút |
+| **Lý do** | Có thể dùng data bất kỳ (kể cả data có bản quyền) | Phải loại bỏ data không có license rõ ràng |
+| **Giá trị nghiên cứu** | Hạn chế (black box) | Rất cao (reproducible) |
+| **Giá trị thương mại** | Cao (dùng ngay) | Cao (dùng ngay + customize sâu) |
