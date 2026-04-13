@@ -2,18 +2,11 @@
 ## PHÂN TÍCH CHỈ TIÊU D20: REASONING TYPE DIVERSITY — BẢN MỞ RỘNG CHO TIẾNG VIỆT
 
 ### 1. Phân tích chỉ tiêu gốc D20
-Theo các survey gần đây (Liu et al., 2025 — "Logical Reasoning in LLMs"; Ke et al., 2025 — "A Survey of Frontiers in LLM Reasoning") đưa ra các loại taxonomy: 
-- Deductive (diễn dịch): từ luật → kết luận chắc chắn
-- Inductive (quy nạp): từ ví dụ → quy luật
-- Abductive (giả thuyết): tìm nguyên nhân tốt nhất
-- Analogical (tương tự): suy luận theo sự tương đồng
-
-Taxonomy về suy luận trong LLM bao gồm cả các dạng như: 
-- suy luận theo lẽ thường (commonsense reasoning), 
-- suy luận toán học (mathematical reasoning), 
-- suy luận không gian (spatial reasoning), 
-- suy luận thời gian (temporal reasoning),
-- suy luận đạo đức/luân lý (moral/ethical reasoning).
+Theo các survey gần đây (Liu et al., 2025 — "Logical Reasoning in LLMs"; Ke et al., 2025 — "A Survey of Frontiers in LLM Reasoning") đưa ra các loại hình suy luận logic chính: 
+- Deductive (diễn dịch): Rút ra kết luận cụ thể từ các nguyên lý chung
+- Inductive (quy nạp): Đưa ra kết luận tổng quát từ các quan sát cụ thể
+- Abductive (giả định): Tìm kiếm lời giải thích hợp lý nhất cho một tập hợp các quan sát
+- Analogical (Suy luận tương tự): So sánh các tính huống hoặc lĩnh vực tương tự để giải quyết vấn đề.
 
 ### 2. Hệ thống phân loại mở rộng cho tiếng Việt — 12 CATEGORIES
 
